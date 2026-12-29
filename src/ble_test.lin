@@ -1,0 +1,245 @@
+@file:When(BuildTarget.IS_TEST)
+
+import dynload
+import std.os
+import std.testing
+
+@Test
+pub fun TestUuidAdvParserAndFilter(t: ^testing.Test) {
+	let hr = BleUuid.FromU16(UUID_HEART_RATE_SERVICE)
+	t.Equal(hr.ToShortString(), "180D", "short UUID")
+	t.Equal(hr.ToString(), "0000180D-0000-1000-8000-00805F9B34FB", "canonical 128-bit expansion")
+	let parsed = match BleUuid.Parse("0000180d-0000-1000-8000-00805f9b34fb") {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(parsed == hr, "16-bit and 128-bit UUID equality")
+
+	let rawAdv: List[U8] = [
+		0x02u8, 0x01u8, 0x06u8, 0x03u8, 0x03u8, 0x0Du8, 0x18u8, 0x06u8, 0x09u8, 'L' as U8,
+		'i' as U8, 'n' as U8, 'H' as U8, 'R' as U8,
+	]
+	let adv = match ParseAdvPacket(rawAdv.AsSlice()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(adv.localName, "LinHR", "parsed local name")
+	t.Equal(adv.serviceUuids.Len(), 1, "one service UUID")
+	t.Assert(adv.serviceUuids[0] == hr, "Heart Rate UUID matched")
+
+	let sr = ScanResult{ address: "AA:BB:CC:11:22:33"; rssi: -55; adv: adv }
+	t.Assert(MatchesFilter(sr, ScanFilter{ minRssi: -70; serviceUuid: .Some(hr); namePrefix: "Lin" }), "filter matches")
+	t.Assert(!MatchesFilter(sr, ScanFilter{ minRssi: -40; serviceUuid: .None; namePrefix: "" }), "RSSI filter rejects")
+
+	// Truncated AD packet must fail cleanly.
+	let badAdv: List[U8] = [0x05u8, 0x09u8, 'A' as U8]
+	match ParseAdvPacket(badAdv.AsSlice()) {
+		.Ok(_) => t.Fail("truncated AD packet must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidPacket, "expected InvalidPacket")
+	}
+
+	t.Assert(CanTransitionState(.Disconnected, .Connecting), "valid transition")
+	t.Assert(!CanTransitionState(.Disconnected, .Ready), "invalid transition")
+}
+
+@Test
+pub fun TestMockBleAdapterLifecycle(t: ^testing.Test) {
+	var adapter = MockBleAdapter.New()
+	let hr = BleUuid.FromU16(UUID_HEART_RATE_SERVICE)
+	let hrm = BleUuid.FromU16(UUID_HEART_RATE_MEASUREMENT)
+	let rawAdv: List[U8] = [
+		0x03u8, 0x03u8, 0x0Du8, 0x18u8, 0x04u8, 0x09u8, 'H' as U8, 'R' as U8, '1' as U8,
+	]
+	let adv = match ParseAdvPacket(rawAdv.AsSlice()) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	adapter.AddPeripheral(ScanResult{ address: "11:22:33:44:55:66"; rssi: -60; adv: adv })
+	adapter.AddService(BleService{
+		uuid: hr
+		characteristics: [
+			BleCharacteristic{
+				uuid: hrm
+				properties: CHAR_PROP_READ | CHAR_PROP_WRITE | CHAR_PROP_NOTIFY
+				descriptors: []
+			},
+		]
+	})
+	adapter.SeedCharacteristic(hrm, [0x00u8, 0x45u8])
+
+	_ = adapter.StartScan(ScanFilter{ minRssi: -80; serviceUuid: .Some(hr); namePrefix: "HR" })
+	let found = match adapter.PollScanResults() {
+		.Ok(f) => f
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(found.Len(), 1, "mock scan hit")
+	let addr = found[0].address
+	_ = adapter.Connect(addr)
+	t.Assert(adapter.ConnectionStateOf(addr) == .Connected, "connected state")
+	let mtu = match adapter.NegotiateMtu(addr, 512) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(mtu, 247, "negotiated MTU")
+	let svcs = match adapter.DiscoverServices(addr) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(svcs.Len(), 1, "1 service")
+	t.Assert(adapter.ConnectionStateOf(addr) == .Ready, "ready after discover")
+	_ = adapter.SetNotify(addr, hrm, true)
+	let payload: List[U8] = [0x00u8, 0x55u8]
+	_ = adapter.WriteCharacteristic(addr, hrm, payload.AsSlice(), .WithResponse)
+	let notes = match adapter.PollNotifications() {
+		.Ok(n) => n
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(notes.Len(), 1, "notification received")
+	t.Equal(notes[0].data[1], 0x55u8, "notification payload matches write")
+	_ = adapter.Disconnect(addr)
+	t.Assert(adapter.ConnectionStateOf(addr) == .Disconnected, "disconnected")
+}
+
+@Test
+pub fun TestMockBleDylibEndToEnd(t: ^testing.Test) {
+	let shimPath = match os.LookupEnv("LIN_BLE_SHIM_LIB") {
+		.Some(p) => p
+		.None => return
+	}
+	if shimPath.Len() == 0 {
+		return
+	}
+	let lib = match BleShimLib.Load(shimPath) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("BleShimLib.Load failed: " + e.ToString())
+			return
+		}
+	}
+	var adapter = match NativeBleAdapter.New(lib) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let hr = BleUuid.FromU16(UUID_HEART_RATE_SERVICE)
+	let hrm = BleUuid.FromU16(UUID_HEART_RATE_MEASUREMENT)
+	match adapter.StartScan(ScanFilter{ minRssi: -80; serviceUuid: .Some(hr); namePrefix: "Lin" }) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let results = match adapter.PollScanResults() {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(results.Len(), 1, "shim scan found 1 peripheral")
+	let addr = results[0].address
+	t.Equal(addr, "AA:BB:CC:11:22:33", "peripheral address")
+	_ = adapter.StopScan()
+
+	match adapter.Connect(addr) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(adapter.ConnectionStateOf(addr) == .Connected, "connected")
+	let mtu = match adapter.NegotiateMtu(addr, 300) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(mtu, 247, "ATT MTU capped to 247")
+	let svcs = match adapter.DiscoverServices(addr) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(svcs.Len(), 1, "discovered 1 service")
+	t.Equal(svcs[0].characteristics.Len(), 1, "discovered 1 char")
+	t.Assert(adapter.ConnectionStateOf(addr) == .Ready, "ready")
+
+	let initial = match adapter.ReadCharacteristic(addr, hrm) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(initial.Len(), 2, "initial HR length")
+	t.Equal(initial[1], 0x48u8, "initial HR 72 bpm")
+
+	_ = adapter.SetNotify(addr, hrm, true)
+	let newVal: List[U8] = [0x00u8, 0x60u8]
+	_ = adapter.WriteCharacteristic(addr, hrm, newVal.AsSlice(), .WithoutResponse)
+	let notes = match adapter.PollNotifications() {
+		.Ok(n) => n
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(notes.Len(), 1, "received notification")
+	t.Equal(notes[0].data[1], 0x60u8, "notification reflects written HR 96 bpm")
+	_ = adapter.Disconnect(addr)
+
+	// Verify C-side stats: 0 ABI errors.
+	match dynload.Open(shimPath) {
+		.Ok(h) => {
+			defer {
+				dynload.Close(h)
+			}
+			match dynload.Sym(h, "mock_ble_stats") {
+				.Ok(sym) => {
+					let statsFn = sym.AsFunc[(*U32, *I32, *I32, *U32) -> Unit]()
+					var writes: U32 = 0u32
+					var mode: I32 = -1
+					var cMtu: I32 = 0
+					var errs: U32 = 0u32
+					unsafe {
+						statsFn.Call(&writes, &mode, &cMtu, &errs)
+					}
+					t.Equal(errs, 0u32, "zero C-side ABI errors")
+					t.Equal(writes, 1u32, "C saw 1 write")
+					t.Equal(mode, 0, "C saw WriteWithoutResponse")
+					t.Equal(cMtu, 247, "C saw negotiated MTU")
+				}
+				.Err(e) => t.Fail("mock_ble_stats missing: " + e.ToString())
+			}
+		}
+		.Err(e) => t.Fail("stats open failed: " + e.ToString())
+	}
+}

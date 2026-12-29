@@ -1,0 +1,118 @@
+//! BLE GATT peripheral model, connection state machine, and ATT MTU negotiation bounds.
+
+pub const DEFAULT_ATT_MTU: I32 = 23
+pub const MAX_ATT_MTU: I32 = 517
+
+/// Clamps a requested ATT MTU to the Bluetooth Core Spec valid range (`23..=517`).
+pub fun ClampAttMtu(requested: I32) -> I32 {
+	if requested < DEFAULT_ATT_MTU {
+		DEFAULT_ATT_MTU
+	} else if requested > MAX_ATT_MTU {
+		MAX_ATT_MTU
+	} else {
+		requested
+	}
+}
+
+/// Characteristic property bitflags (Core Spec Vol 3 Part G §3.3.1.1).
+pub const CHAR_PROP_BROADCAST: U8 = 0x01u8
+pub const CHAR_PROP_READ: U8 = 0x02u8
+pub const CHAR_PROP_WRITE_WITHOUT_RESPONSE: U8 = 0x04u8
+pub const CHAR_PROP_WRITE: U8 = 0x08u8
+pub const CHAR_PROP_NOTIFY: U8 = 0x10u8
+pub const CHAR_PROP_INDICATE: U8 = 0x20u8
+
+/// Write semantics for GATT characteristic writes.
+pub enum WriteKind {
+	WithResponse
+	WithoutResponse
+}
+
+/// BLE peripheral connection lifecycle states.
+pub enum ConnectionState {
+	Disconnected
+	Connecting
+	Connected
+	Discovering
+	Ready
+	Disconnecting
+}
+
+def ConnectionState: Eq, ToString {
+	pub fun Eq(self, other: ConnectionState) -> Bool {
+		match self {
+			.Disconnected => match other {
+				.Disconnected => true
+				_ => false
+			}
+			.Connecting => match other {
+				.Connecting => true
+				_ => false
+			}
+			.Connected => match other {
+				.Connected => true
+				_ => false
+			}
+			.Discovering => match other {
+				.Discovering => true
+				_ => false
+			}
+			.Ready => match other {
+				.Ready => true
+				_ => false
+			}
+			.Disconnecting => match other {
+				.Disconnecting => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Disconnected => "disconnected"
+			.Connecting => "connecting"
+			.Connected => "connected"
+			.Discovering => "discovering"
+			.Ready => "ready"
+			.Disconnecting => "disconnecting"
+		}
+	}
+}
+
+/// Validates legal BLE connection state transitions.
+pub fun CanTransitionState(from: ConnectionState, to: ConnectionState) -> Bool {
+	match from {
+		.Disconnected => to == .Connecting
+		.Connecting => to == .Connected || to == .Disconnected
+		.Connected => to == .Discovering || to == .Ready || to == .Disconnecting || to == .Disconnected
+		.Discovering => to == .Ready || to == .Disconnecting || to == .Disconnected
+		.Ready => to == .Discovering || to == .Disconnecting || to == .Disconnected
+		.Disconnecting => to == .Disconnected
+	}
+}
+
+/// GATT characteristic descriptor (e.g., CCCD `0x2902`).
+pub struct BleDescriptor {
+	pub uuid: BleUuid
+}
+
+/// GATT characteristic metadata.
+pub struct BleCharacteristic {
+	pub uuid: BleUuid
+	pub properties: U8
+	pub descriptors: List[BleDescriptor]
+}
+
+/// GATT primary service containing characteristics.
+pub struct BleService {
+	pub uuid: BleUuid
+	pub characteristics: List[BleCharacteristic]
+}
+
+/// Incoming GATT notification or indication payload.
+pub struct BleNotification {
+	pub charUuid: BleUuid
+	pub data: List[U8]
+	pub isIndication: Bool
+}

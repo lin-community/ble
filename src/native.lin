@@ -1,0 +1,418 @@
+//! Dynamic native BLE shim loader (`dynload 0.1.5`) for CoreBluetooth / BlueZ / WinRT bridges.
+//!
+//! All FFI calls pass scalars and pointers only (never passing structs by value).
+
+import bytes
+import core.ffi
+import dynload
+
+pub const ENV_BLE_SHIM_LIB: String = "LIN_BLE_SHIM_LIB"
+pub const BLE_ABI_VERSION: U32 = 1u32
+
+/// Resolved flat C ABI BLE shim function table.
+pub struct BleShimVtable {
+	pub path: String
+	pub scanStart: ffi.CFunc[(I32) -> I32]
+	pub scanStop: ffi.CFunc[() -> I32]
+	pub scanPoll: ffi.CFunc[(*U8, I32, *I32, *I32, *U8, I32, *I32) -> I32]
+	pub connect: ffi.CFunc[(*U8, I32) -> I32]
+	pub disconnect: ffi.CFunc[(*U8, I32) -> I32]
+	pub connState: ffi.CFunc[() -> I32]
+	pub negotiateMtu: ffi.CFunc[(I32, *I32) -> I32]
+	pub discoverServices: ffi.CFunc[(*U8, I32, *I32) -> I32]
+	pub readChar: ffi.CFunc[(*U8, I32, *U8, I32, *I32) -> I32]
+	pub writeChar: ffi.CFunc[(*U8, I32, *U8, I32, I32) -> I32]
+	pub setNotify: ffi.CFunc[(*U8, I32, I32) -> I32]
+	pub pollNotify: ffi.CFunc[(*U8, I32, *I32, *U8, I32, *I32) -> I32]
+}
+
+fun ResolveBleShim(handle: dynload.DynHandle, path: String) -> BleShimVtable ! dynload.DynError {
+	let sAbi = try dynload.Sym(handle, "lin_ble_abi_version")
+	let abiFn = sAbi.AsFunc[() -> U32]()
+	if unsafe { abiFn.Call() } != BLE_ABI_VERSION {
+		return .Err(dynload.DynError.New(.SymbolNotFound, "unexpected BLE shim ABI version"))
+	}
+	let sScanStart = try dynload.Sym(handle, "lin_ble_scan_start")
+	let sScanStop = try dynload.Sym(handle, "lin_ble_scan_stop")
+	let sScanPoll = try dynload.Sym(handle, "lin_ble_scan_poll")
+	let sConn = try dynload.Sym(handle, "lin_ble_connect")
+	let sDisc = try dynload.Sym(handle, "lin_ble_disconnect")
+	let sState = try dynload.Sym(handle, "lin_ble_conn_state")
+	let sMtu = try dynload.Sym(handle, "lin_ble_negotiate_mtu")
+	let sDiscover = try dynload.Sym(handle, "lin_ble_discover_services")
+	let sRead = try dynload.Sym(handle, "lin_ble_read_char")
+	let sWrite = try dynload.Sym(handle, "lin_ble_write_char")
+	let sSetNotify = try dynload.Sym(handle, "lin_ble_set_notify")
+	let sPollNotify = try dynload.Sym(handle, "lin_ble_poll_notify")
+	.Ok(BleShimVtable{
+		path: path
+		scanStart: sScanStart.AsFunc[(I32) -> I32]()
+		scanStop: sScanStop.AsFunc[() -> I32]()
+		scanPoll: sScanPoll.AsFunc[(*U8, I32, *I32, *I32, *U8, I32, *I32) -> I32]()
+		connect: sConn.AsFunc[(*U8, I32) -> I32]()
+		disconnect: sDisc.AsFunc[(*U8, I32) -> I32]()
+		connState: sState.AsFunc[() -> I32]()
+		negotiateMtu: sMtu.AsFunc[(I32, *I32) -> I32]()
+		discoverServices: sDiscover.AsFunc[(*U8, I32, *I32) -> I32]()
+		readChar: sRead.AsFunc[(*U8, I32, *U8, I32, *I32) -> I32]()
+		writeChar: sWrite.AsFunc[(*U8, I32, *U8, I32, I32) -> I32]()
+		setNotify: sSetNotify.AsFunc[(*U8, I32, I32) -> I32]()
+		pollNotify: sPollNotify.AsFunc[(*U8, I32, *I32, *U8, I32, *I32) -> I32]()
+	})
+}
+
+/// Safe dynamic loader for the platform BLE bridge shim.
+pub struct BleShimLib {
+	registry: dynload.SafeRegistry[BleShimVtable]
+}
+
+def BleShimLib {
+	pub fun Load(path: String) -> BleShimLib ! BleError {
+		if path.Len() == 0 {
+			return .Err(BleError.New(.LibraryError, "BLE shim path must not be empty"))
+		}
+		let reg = dynload.SafeRegistry[BleShimVtable].New()
+		match reg.LoadFrom(path, ResolveBleShim) {
+			.Ok(_) => .Ok(BleShimLib{ registry: reg })
+			.Err(e) => .Err(BleError.New(.LibraryError, e.ToString()))
+		}
+	}
+
+	pub fun LoadFromEnv() -> BleShimLib ! BleError {
+		let cands = dynload.ResolveCandidates("", ENV_BLE_SHIM_LIB, [])
+		if cands.Len() == 0 {
+			return .Err(BleError.New(.LibraryError, ENV_BLE_SHIM_LIB + " is not set"))
+		}
+		let reg = dynload.SafeRegistry[BleShimVtable].New()
+		match reg.LoadCandidates(cands, ResolveBleShim) {
+			.Ok(_) => .Ok(BleShimLib{ registry: reg })
+			.Err(e) => .Err(BleError.New(.LibraryError, e.ToString()))
+		}
+	}
+
+	pub fun Table(self) -> BleShimVtable ! BleError {
+		match self.registry.Current() {
+			.Some(vt) => .Ok(vt)
+			.None => .Err(BleError.New(.LibraryError, "BLE shim not loaded"))
+		}
+	}
+}
+
+fun ZeroBytes(n: I64) -> List[U8] {
+	let b = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		b.Push(0u8)
+		i += 1
+	}
+	b
+}
+
+fun SliceToString(buf: List[U8], len: I64) -> String {
+	let out = List[U8].WithCapacity(len)
+	var i: I64 = 0
+	for i < len && i < buf.Len() {
+		out.Push(buf[i])
+		i += 1
+	}
+	bytes.ToStringBytes(out)
+}
+
+fun ParseDiscoverySpec(spec: String) -> List[BleService] ! BleError {
+	let services: List[BleService] = []
+	var curSvc: ?BleService = .None
+	var lineStart: I64 = 0
+	var i: I64 = 0
+	for i <= spec.Len() {
+		if i == spec.Len() || spec.ByteAt(i) == 10u8 {
+			if i > lineStart {
+				let line = spec.Slice(lineStart, i)
+				if line.Len() >= 3 && line.ByteAt(0) == 'S' as U8 && line.ByteAt(1) == ':' as U8 {
+					if let .Some(prev) = curSvc {
+						services.Push(prev)
+					}
+					let u = try BleUuid.Parse(line.Slice(2, line.Len()))
+					curSvc = .Some(BleService{ uuid: u; characteristics: [] })
+				} else if line.Len() >= 6 && line.ByteAt(0) == 'C' as U8 && line.ByteAt(1) == ':' as U8 {
+					let rest = line.Slice(2, line.Len())
+					let parts: List[String] = []
+					var ps: I64 = 0
+					var j: I64 = 0
+					for j <= rest.Len() {
+						if j == rest.Len() || rest.ByteAt(j) == ':' as U8 {
+							parts.Push(rest.Slice(ps, j))
+							ps = j + 1
+						}
+						j += 1
+					}
+					if parts.Len() >= 2 {
+						let cu = try BleUuid.Parse(parts[0])
+						let propBytes = match bytes.HexDecode(parts[1]) {
+							.Ok(b) => b
+							.Err(_) => return .Err(BleError.New(.InvalidPacket, "invalid char props hex"))
+						}
+						let props = if propBytes.Len() > 0 {
+							propBytes[0]
+						} else {
+							0u8
+						}
+						let descs: List[BleDescriptor] = []
+						if parts.Len() >= 3 && parts[2].Len() > 0 {
+							let du = try BleUuid.Parse(parts[2])
+							descs.Push(BleDescriptor{ uuid: du })
+						}
+						if let .Some(svc) = curSvc {
+							svc.characteristics.Push(BleCharacteristic{ uuid: cu; properties: props; descriptors: descs })
+						}
+					}
+				}
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	if let .Some(last) = curSvc {
+		services.Push(last)
+	}
+	.Ok(services)
+}
+
+/// Native BLE adapter implementing `BleAdapter` over a dynamically loaded C ABI shim.
+pub struct NativeBleAdapter {
+	vt: BleShimVtable
+	filter: ScanFilter
+}
+
+def NativeBleAdapter {
+	pub fun New(lib: BleShimLib) -> NativeBleAdapter ! BleError {
+		let vt = try lib.Table()
+		.Ok(NativeBleAdapter{ vt: vt; filter: ScanFilter.Any() })
+	}
+}
+
+def NativeBleAdapter: BleAdapter {
+	pub fun StartScan(var self, filter: ScanFilter) -> Unit ! BleError {
+		self.filter = filter
+		let fnStart = self.vt.scanStart
+		let rc = unsafe { fnStart.Call(filter.minRssi) }
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_scan_start failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun StopScan(var self) -> Unit ! BleError {
+		let fnStop = self.vt.scanStop
+		let rc = unsafe { fnStop.Call() }
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_scan_stop failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun PollScanResults(var self) -> List[ScanResult] ! BleError {
+		let out: List[ScanResult] = []
+		let addrBuf = ZeroBytes(64)
+		let advBuf = ZeroBytes(256)
+		let fnPoll = self.vt.scanPoll
+		for true {
+			var addrLen: I32 = 0
+			var rssi: I32 = 0
+			var advLen: I32 = 0
+			var rc: I32 = 0
+			fixed (addrBuf, advBuf) {
+				rc = unsafe {
+					fnPoll.Call(
+						addrBuf.AsPtr(),
+						addrBuf.Len() as I32,
+						&addrLen,
+						&rssi,
+						advBuf.AsPtr(),
+						advBuf.Len() as I32,
+						&advLen,
+					)
+				}
+			}
+			if rc == 1 {
+				break
+			}
+			if rc != 0 {
+				return .Err(BleError.New(.IoError, "lin_ble_scan_poll failed: " + rc.ToString()))
+			}
+			let addr = SliceToString(addrBuf, addrLen as I64)
+			let adv = try ParseAdvPacket(advBuf.AsSlice()[0..advLen as I64])
+			let sr = ScanResult{ address: addr; rssi: rssi; adv: adv }
+			if MatchesFilter(sr, self.filter) {
+				out.Push(sr)
+			}
+		}
+		.Ok(out)
+	}
+
+	pub fun Connect(var self, address: String) -> Unit ! BleError {
+		let ab = bytes.FromStringBytes(address)
+		let fnConn = self.vt.connect
+		var rc: I32 = 0
+		fixed (ab) {
+			rc = unsafe { fnConn.Call(ab.AsPtr(), ab.Len() as I32) }
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_connect failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun Disconnect(var self, address: String) -> Unit ! BleError {
+		let ab = bytes.FromStringBytes(address)
+		let fnDisc = self.vt.disconnect
+		var rc: I32 = 0
+		fixed (ab) {
+			rc = unsafe { fnDisc.Call(ab.AsPtr(), ab.Len() as I32) }
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_disconnect failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun ConnectionStateOf(self, address: String) -> ConnectionState {
+		_ = address
+		let fnState = self.vt.connState
+		let code = unsafe { fnState.Call() }
+		match code {
+			1 => .Connecting
+			2 => .Connected
+			3 => .Discovering
+			4 => .Ready
+			5 => .Disconnecting
+			_ => .Disconnected
+		}
+	}
+
+	pub fun NegotiateMtu(var self, address: String, desiredMtu: I32) -> I32 ! BleError {
+		_ = address
+		var mtu: I32 = 0
+		let fnMtu = self.vt.negotiateMtu
+		let rc = unsafe { fnMtu.Call(ClampAttMtu(desiredMtu), &mtu) }
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_negotiate_mtu failed: " + rc.ToString()))
+		}
+		.Ok(mtu)
+	}
+
+	pub fun DiscoverServices(var self, address: String) -> List[BleService] ! BleError {
+		_ = address
+		let buf = ZeroBytes(4096)
+		var outLen: I32 = 0
+		let fnDisc = self.vt.discoverServices
+		var rc: I32 = 0
+		fixed (buf) {
+			rc = unsafe { fnDisc.Call(buf.AsPtr(), buf.Len() as I32, &outLen) }
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_discover_services failed: " + rc.ToString()))
+		}
+		let spec = SliceToString(buf, outLen as I64)
+		ParseDiscoverySpec(spec)
+	}
+
+	pub fun ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> List[U8] ! BleError {
+		_ = address
+		let ub = bytes.FromStringBytes(charUuid.ToShortString())
+		let buf = ZeroBytes(512)
+		var outLen: I32 = 0
+		let fnRead = self.vt.readChar
+		var rc: I32 = 0
+		fixed (ub, buf) {
+			rc = unsafe {
+				fnRead.Call(ub.AsPtr(), ub.Len() as I32, buf.AsPtr(), buf.Len() as I32, &outLen)
+			}
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_read_char failed: " + rc.ToString()))
+		}
+		let out = List[U8].WithCapacity(outLen as I64)
+		var i: I64 = 0
+		for i < outLen as I64 {
+			out.Push(buf[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun WriteCharacteristic(
+		var self,
+		address: String,
+		charUuid: BleUuid,
+		data: Slice[U8],
+		kind: WriteKind,
+	) -> Unit ! BleError {
+		_ = address
+		let ub = bytes.FromStringBytes(charUuid.ToShortString())
+		let db = List[U8].WithCapacity(data.Len())
+		bytes.AppendSlice(db, data)
+		let withResp: I32 = match kind {
+			.WithResponse => 1
+			.WithoutResponse => 0
+		}
+		let fnWrite = self.vt.writeChar
+		var rc: I32 = 0
+		fixed (ub, db) {
+			rc = unsafe {
+				fnWrite.Call(ub.AsPtr(), ub.Len() as I32, db.AsPtr(), db.Len() as I32, withResp)
+			}
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_write_char failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Unit ! BleError {
+		_ = address
+		let ub = bytes.FromStringBytes(charUuid.ToShortString())
+		let flag: I32 = if enabled { 1 } else { 0 }
+		let fnNotify = self.vt.setNotify
+		var rc: I32 = 0
+		fixed (ub) {
+			rc = unsafe { fnNotify.Call(ub.AsPtr(), ub.Len() as I32, flag) }
+		}
+		if rc != 0 {
+			return .Err(BleError.New(.IoError, "lin_ble_set_notify failed: " + rc.ToString()))
+		}
+		.Ok(.())
+	}
+
+	pub fun PollNotifications(var self) -> List[BleNotification] ! BleError {
+		let out: List[BleNotification] = []
+		let ub = ZeroBytes(64)
+		let db = ZeroBytes(512)
+		let fnPoll = self.vt.pollNotify
+		for true {
+			var ulen: I32 = 0
+			var dlen: I32 = 0
+			var rc: I32 = 0
+			fixed (ub, db) {
+				rc = unsafe {
+					fnPoll.Call(ub.AsPtr(), ub.Len() as I32, &ulen, db.AsPtr(), db.Len() as I32, &dlen)
+				}
+			}
+			if rc == 1 {
+				break
+			}
+			if rc != 0 {
+				return .Err(BleError.New(.IoError, "lin_ble_poll_notify failed: " + rc.ToString()))
+			}
+			let uStr = SliceToString(ub, ulen as I64)
+			let uuid = try BleUuid.Parse(uStr)
+			let payload = List[U8].WithCapacity(dlen as I64)
+			var i: I64 = 0
+			for i < dlen as I64 {
+				payload.Push(db[i])
+				i += 1
+			}
+			out.Push(BleNotification{ charUuid: uuid; data: payload; isIndication: false })
+		}
+		.Ok(out)
+	}
+}

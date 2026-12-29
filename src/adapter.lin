@@ -1,0 +1,220 @@
+//! Dependency-inversion `BleAdapter` trait and deterministic `MockBleAdapter`.
+
+import bytes
+
+/// Cross-OS BLE central & GATT adapter abstraction.
+pub trait BleAdapter {
+	pub fun StartScan(var self, filter: ScanFilter) -> Unit ! BleError
+	pub fun StopScan(var self) -> Unit ! BleError
+	pub fun PollScanResults(var self) -> List[ScanResult] ! BleError
+	pub fun Connect(var self, address: String) -> Unit ! BleError
+	pub fun Disconnect(var self, address: String) -> Unit ! BleError
+	pub fun ConnectionStateOf(self, address: String) -> ConnectionState
+	pub fun NegotiateMtu(var self, address: String, desiredMtu: I32) -> I32 ! BleError
+	pub fun DiscoverServices(var self, address: String) -> List[BleService] ! BleError
+	pub fun ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> List[U8] ! BleError
+	pub fun WriteCharacteristic(
+		var self,
+		address: String,
+		charUuid: BleUuid,
+		data: Slice[U8],
+		kind: WriteKind,
+	) -> Unit ! BleError
+	pub fun SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Unit ! BleError
+	pub fun PollNotifications(var self) -> List[BleNotification] ! BleError
+}
+
+struct MockCharEntry {
+	uuid: BleUuid
+	value: List[U8]
+	notifyEnabled: Bool
+}
+
+/// In-memory BLE central/peripheral simulator for deterministic CI & protocol testing.
+pub struct MockBleAdapter {
+	scanning: Bool
+	activeFilter: ScanFilter
+	peripherals: List[ScanResult]
+	connAddress: String
+	connState: ConnectionState
+	mtu: I32
+	services: List[BleService]
+	chars: List[MockCharEntry]
+	notifications: List[BleNotification]
+}
+
+def MockBleAdapter {
+	pub fun New() -> MockBleAdapter {
+		MockBleAdapter{
+			scanning: false
+			activeFilter: ScanFilter.Any()
+			peripherals: []
+			connAddress: ""
+			connState: .Disconnected
+			mtu: DEFAULT_ATT_MTU
+			services: []
+			chars: []
+			notifications: []
+		}
+	}
+
+	pub fun AddPeripheral(var self, res: ScanResult) {
+		self.peripherals.Push(res)
+	}
+
+	pub fun AddService(var self, svc: BleService) {
+		self.services.Push(svc)
+	}
+
+	pub fun SeedCharacteristic(var self, uuid: BleUuid, initialValue: List[U8]) {
+		self.chars.Push(MockCharEntry{ uuid: uuid; value: initialValue; notifyEnabled: false })
+	}
+
+	pub fun ActiveMtu(self) -> I32 {
+		self.mtu
+	}
+
+	fun FindCharIndex(self, uuid: BleUuid) -> I64 {
+		var i: I64 = 0
+		for i < self.chars.Len() {
+			if self.chars[i].uuid == uuid {
+				return i
+			}
+			i += 1
+		}
+		-1
+	}
+}
+
+def MockBleAdapter: BleAdapter {
+	pub fun StartScan(var self, filter: ScanFilter) -> Unit ! BleError {
+		self.activeFilter = filter
+		self.scanning = true
+		.Ok(.())
+	}
+
+	pub fun StopScan(var self) -> Unit ! BleError {
+		self.scanning = false
+		.Ok(.())
+	}
+
+	pub fun PollScanResults(var self) -> List[ScanResult] ! BleError {
+		if !self.scanning {
+			return .Ok([])
+		}
+		let out: List[ScanResult] = []
+		for p in self.peripherals {
+			if MatchesFilter(p, self.activeFilter) {
+				out.Push(p)
+			}
+		}
+		.Ok(out)
+	}
+
+	pub fun Connect(var self, address: String) -> Unit ! BleError {
+		if address.Len() == 0 {
+			return .Err(BleError.New(.InvalidArgument, "peripheral address must not be empty"))
+		}
+		if !CanTransitionState(self.connState, .Connecting) {
+			return .Err(BleError.New(.InvalidState, "cannot connect from state " + self.connState.ToString()))
+		}
+		self.connAddress = address
+		self.connState = .Connected
+		self.mtu = DEFAULT_ATT_MTU
+		.Ok(.())
+	}
+
+	pub fun Disconnect(var self, address: String) -> Unit ! BleError {
+		if address == self.connAddress {
+			self.connState = .Disconnected
+			self.connAddress = ""
+			self.mtu = DEFAULT_ATT_MTU
+		}
+		.Ok(.())
+	}
+
+	pub fun ConnectionStateOf(self, address: String) -> ConnectionState {
+		if address == self.connAddress {
+			self.connState
+		} else {
+			.Disconnected
+		}
+	}
+
+	pub fun NegotiateMtu(var self, address: String, desiredMtu: I32) -> I32 ! BleError {
+		if address != self.connAddress || self.connState == .Disconnected {
+			return .Err(BleError.New(.InvalidState, "peripheral not connected"))
+		}
+		let clamped = ClampAttMtu(desiredMtu)
+		self.mtu = if clamped > 247 { 247 } else { clamped }
+		.Ok(self.mtu)
+	}
+
+	pub fun DiscoverServices(var self, address: String) -> List[BleService] ! BleError {
+		if address != self.connAddress || self.connState == .Disconnected {
+			return .Err(BleError.New(.InvalidState, "peripheral not connected"))
+		}
+		self.connState = .Ready
+		.Ok(self.services)
+	}
+
+	pub fun ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> List[U8] ! BleError {
+		if address != self.connAddress || self.connState == .Disconnected {
+			return .Err(BleError.New(.InvalidState, "peripheral not connected"))
+		}
+		let idx = self.FindCharIndex(charUuid)
+		if idx < 0 {
+			return .Err(BleError.New(.NotFound, "characteristic not found: " + charUuid.ToShortString()))
+		}
+		.Ok(bytes.CloneBytes(self.chars[idx].value))
+	}
+
+	pub fun WriteCharacteristic(
+		var self,
+		address: String,
+		charUuid: BleUuid,
+		data: Slice[U8],
+		kind: WriteKind,
+	) -> Unit ! BleError {
+		_ = kind
+		if address != self.connAddress || self.connState == .Disconnected {
+			return .Err(BleError.New(.InvalidState, "peripheral not connected"))
+		}
+		let idx = self.FindCharIndex(charUuid)
+		if idx < 0 {
+			return .Err(BleError.New(.NotFound, "characteristic not found: " + charUuid.ToShortString()))
+		}
+		let copy = List[U8].WithCapacity(data.Len())
+		bytes.AppendSlice(copy, data)
+		let entry = self.chars[idx]
+		let updated = MockCharEntry{ uuid: entry.uuid; value: copy; notifyEnabled: entry.notifyEnabled }
+		self.chars.Set(idx, updated)
+		if entry.notifyEnabled {
+			self.notifications.Push(BleNotification{
+				charUuid: charUuid
+				data: bytes.CloneBytes(copy)
+				isIndication: false
+			})
+		}
+		.Ok(.())
+	}
+
+	pub fun SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Unit ! BleError {
+		if address != self.connAddress || self.connState == .Disconnected {
+			return .Err(BleError.New(.InvalidState, "peripheral not connected"))
+		}
+		let idx = self.FindCharIndex(charUuid)
+		if idx < 0 {
+			return .Err(BleError.New(.NotFound, "characteristic not found: " + charUuid.ToShortString()))
+		}
+		let entry = self.chars[idx]
+		self.chars.Set(idx, MockCharEntry{ uuid: entry.uuid; value: entry.value; notifyEnabled: enabled })
+		.Ok(.())
+	}
+
+	pub fun PollNotifications(var self) -> List[BleNotification] ! BleError {
+		let out = self.notifications
+		self.notifications = []
+		.Ok(out)
+	}
+}

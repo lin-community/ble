@@ -1,0 +1,160 @@
+//! Bluetooth Core Spec Supplement (CSS) Advertisement AD-structure parser and `ScanFilter`.
+
+import bytes
+
+/// Common GAP AD structure type codes.
+pub const AD_TYPE_FLAGS: U8 = 0x01u8
+pub const AD_TYPE_INCOMPLETE_UUID16: U8 = 0x02u8
+pub const AD_TYPE_COMPLETE_UUID16: U8 = 0x03u8
+pub const AD_TYPE_INCOMPLETE_UUID128: U8 = 0x06u8
+pub const AD_TYPE_COMPLETE_UUID128: U8 = 0x07u8
+pub const AD_TYPE_SHORT_LOCAL_NAME: U8 = 0x08u8
+pub const AD_TYPE_COMPLETE_LOCAL_NAME: U8 = 0x09u8
+pub const AD_TYPE_TX_POWER_LEVEL: U8 = 0x0Au8
+pub const AD_TYPE_SERVICE_DATA16: U8 = 0x16u8
+pub const AD_TYPE_MANUFACTURER_DATA: U8 = 0xFFu8
+
+/// A single raw AD structure `(length, type, data)` inside a BLE advertisement payload.
+pub struct AdStructure {
+	pub adType: U8
+	pub data: List[U8]
+}
+
+/// Parsed fields extracted from a BLE advertisement / scan response packet.
+pub struct AdvPacket {
+	pub flags: ?U8
+	pub localName: String
+	pub txPowerDbm: ?I32
+	pub serviceUuids: List[BleUuid]
+	pub manufacturerId: ?U16
+	pub manufacturerData: List[U8]
+	pub structures: List[AdStructure]
+}
+
+/// Parses a BLE advertisement payload of AD structures with strict bounds checks.
+pub fun ParseAdvPacket(raw: Slice[U8]) -> AdvPacket ! BleError {
+	var flags: ?U8 = .None
+	var localName = ""
+	var txPower: ?I32 = .None
+	let uuids: List[BleUuid] = []
+	var mfgId: ?U16 = .None
+	let mfgData: List[U8] = []
+	let structs: List[AdStructure] = []
+
+	var pos: I64 = 0
+	for pos < raw.Len() {
+		let fieldLen = raw[pos] as I64
+		if fieldLen == 0 {
+			// Zero length terminates significant part of legacy 31-byte AD payload.
+			break
+		}
+		if pos + 1 + fieldLen > raw.Len() {
+			return .Err(BleError.New(.InvalidPacket, "truncated BLE AD structure"))
+		}
+		let adType = raw[pos + 1]
+		let dataLen = fieldLen - 1
+		let dataStart = pos + 2
+		let data = List[U8].WithCapacity(dataLen)
+		var i: I64 = 0
+		for i < dataLen {
+			data.Push(raw[dataStart + i])
+			i += 1
+		}
+		if adType == AD_TYPE_FLAGS && data.Len() >= 1 {
+			flags = .Some(data[0])
+		} else if adType == AD_TYPE_COMPLETE_LOCAL_NAME || (adType == AD_TYPE_SHORT_LOCAL_NAME && localName.Len() == 0) {
+			localName = bytes.ToStringBytes(data)
+		} else if adType == AD_TYPE_TX_POWER_LEVEL && data.Len() == 1 {
+			let b = data[0] as I32
+			txPower = .Some(if b >= 128 { b - 256 } else { b })
+		} else if adType == AD_TYPE_INCOMPLETE_UUID16 || adType == AD_TYPE_COMPLETE_UUID16 {
+			if data.Len() % 2 != 0 {
+				return .Err(BleError.New(.InvalidPacket, "16-bit service UUID AD field not multiple of 2"))
+			}
+			var k: I64 = 0
+			for k < data.Len() {
+				let u16 = (data[k] as U16) | ((data[k + 1] as U16) << 8u16)
+				uuids.Push(BleUuid.FromU16(u16))
+				k += 2
+			}
+		} else if adType == AD_TYPE_INCOMPLETE_UUID128 || adType == AD_TYPE_COMPLETE_UUID128 {
+			if data.Len() % 16 != 0 {
+				return .Err(BleError.New(.InvalidPacket, "128-bit service UUID AD field not multiple of 16"))
+			}
+			var k: I64 = 0
+			for k < data.Len() {
+				let u = try BleUuid.FromBytesLe(data.AsSlice()[k..k + 16])
+				uuids.Push(u)
+				k += 16
+			}
+		} else if adType == AD_TYPE_MANUFACTURER_DATA && data.Len() >= 2 {
+			mfgId = .Some((data[0] as U16) | ((data[1] as U16) << 8u16))
+			mfgData.Clear()
+			var k: I64 = 2
+			for k < data.Len() {
+				mfgData.Push(data[k])
+				k += 1
+			}
+		}
+		structs.Push(AdStructure{ adType: adType; data: data })
+		pos += 1 + fieldLen
+	}
+
+	.Ok(AdvPacket{
+		flags: flags
+		localName: localName
+		txPowerDbm: txPower
+		serviceUuids: uuids
+		manufacturerId: mfgId
+		manufacturerData: mfgData
+		structures: structs
+	})
+}
+
+/// Filter criteria for BLE central scanning.
+pub struct ScanFilter {
+	pub minRssi: I32 = -127
+	pub serviceUuid: ?BleUuid = .None
+	pub namePrefix: String = ""
+}
+
+def ScanFilter {
+	pub fun Any() -> ScanFilter {
+		ScanFilter{ minRssi: -127; serviceUuid: .None; namePrefix: "" }
+	}
+}
+
+/// A discovered BLE peripheral advertisement result.
+pub struct ScanResult {
+	pub address: String
+	pub rssi: I32
+	pub adv: AdvPacket
+}
+
+/// Returns `true` when `result` satisfies all criteria in `filter`.
+pub fun MatchesFilter(result: ScanResult, filter: ScanFilter) -> Bool {
+	if result.rssi < filter.minRssi {
+		return false
+	}
+	if filter.namePrefix.Len() > 0 {
+		if result.adv.localName.Len() < filter.namePrefix.Len() {
+			return false
+		}
+		if result.adv.localName.Slice(0, filter.namePrefix.Len()) != filter.namePrefix {
+			return false
+		}
+	}
+	if let .Some(wantUuid) = filter.serviceUuid {
+		var matched = false
+		for u in result.adv.serviceUuids {
+			if u == wantUuid {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	true
+}

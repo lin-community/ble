@@ -1,0 +1,29 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+pub fun BenchParseAdvPacket(b: ^testing.Bench) {
+	let rawAdv: List[U8] = [
+		0x02u8, 0x01u8, 0x06u8, 0x03u8, 0x03u8, 0x0Du8, 0x18u8, 0x06u8, 0x09u8, 'L' as U8,
+		'i' as U8, 'n' as U8, 'H' as U8, 'R' as U8,
+	]
+	let sl = rawAdv.AsSlice()
+	b.Iter { =>
+		match ParseAdvPacket(sl) {
+			.Ok(p) => b.Keep(p.structures.Len())
+			.Err(_) => {}
+		}
+	}
+}
+
+@Bench
+pub fun BenchBleUuidParse(b: ^testing.Bench) {
+	let s = "0000180D-0000-1000-8000-00805F9B34FB"
+	b.Iter { =>
+		match BleUuid.Parse(s) {
+			.Ok(u) => b.Keep(u.bytes16.Len())
+			.Err(_) => {}
+		}
+	}
+}

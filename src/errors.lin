@@ -1,0 +1,87 @@
+//! Structured error types for BLE scanner and GATT operations.
+
+pub enum BleErrorKind {
+	InvalidUuid
+	InvalidPacket
+	InvalidState
+	NotFound
+	InvalidArgument
+	BufferTooSmall
+	IoError
+	LibraryError
+	Unsupported
+}
+
+def BleErrorKind: Eq, ToString {
+	pub fun Eq(self, other: BleErrorKind) -> Bool {
+		match self {
+			.InvalidUuid => match other {
+				.InvalidUuid => true
+				_ => false
+			}
+			.InvalidPacket => match other {
+				.InvalidPacket => true
+				_ => false
+			}
+			.InvalidState => match other {
+				.InvalidState => true
+				_ => false
+			}
+			.NotFound => match other {
+				.NotFound => true
+				_ => false
+			}
+			.InvalidArgument => match other {
+				.InvalidArgument => true
+				_ => false
+			}
+			.BufferTooSmall => match other {
+				.BufferTooSmall => true
+				_ => false
+			}
+			.IoError => match other {
+				.IoError => true
+				_ => false
+			}
+			.LibraryError => match other {
+				.LibraryError => true
+				_ => false
+			}
+			.Unsupported => match other {
+				.Unsupported => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidUuid => "invalid_uuid"
+			.InvalidPacket => "invalid_packet"
+			.InvalidState => "invalid_state"
+			.NotFound => "not_found"
+			.InvalidArgument => "invalid_argument"
+			.BufferTooSmall => "buffer_too_small"
+			.IoError => "io_error"
+			.LibraryError => "library_error"
+			.Unsupported => "unsupported"
+		}
+	}
+}
+
+pub struct BleError {
+	pub kind: BleErrorKind
+	pub message: String
+}
+
+def BleError {
+	pub fun New(kind: BleErrorKind, message: String) -> BleError {
+		BleError{ kind: kind; message: message }
+	}
+}
+
+def BleError: ToString {
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

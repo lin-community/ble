@@ -1,0 +1,153 @@
+//! Bluetooth 16-bit, 32-bit, and 128-bit UUID representation and Base UUID expansion.
+
+import bytes
+
+/// Canonical Bluetooth Base UUID tail: `-0000-1000-8000-00805F9B34FB`.
+fun BtBaseTail() -> List[U8] {
+	[0x00u8, 0x00u8, 0x10u8, 0x00u8, 0x80u8, 0x00u8, 0x00u8, 0x80u8, 0x5Fu8, 0x9Bu8, 0x34u8, 0xFBu8]
+}
+
+/// Standard GATT service/characteristic UUID constants.
+pub const UUID_GENERIC_ACCESS: U16 = 0x1800u16
+pub const UUID_GENERIC_ATTRIBUTE: U16 = 0x1801u16
+pub const UUID_HEART_RATE_SERVICE: U16 = 0x180Du16
+pub const UUID_BATTERY_SERVICE: U16 = 0x180Fu16
+pub const UUID_HEART_RATE_MEASUREMENT: U16 = 0x2A37u16
+pub const UUID_BATTERY_LEVEL: U16 = 0x2A19u16
+pub const UUID_CCCD: U16 = 0x2902u16
+
+/// Canonical 128-bit Bluetooth UUID stored in network (big-endian) byte order.
+pub struct BleUuid {
+	pub bytes16: List[U8]
+}
+
+def BleUuid {
+	/// Constructs a `BleUuid` from a 16-bit assigned number expanded via the Bluetooth Base UUID.
+	pub fun FromU16(v: U16) -> BleUuid {
+		BleUuid.FromU32(v as U32)
+	}
+
+	/// Constructs a `BleUuid` from a 32-bit assigned number expanded via the Bluetooth Base UUID.
+	pub fun FromU32(v: U32) -> BleUuid {
+		let out = List[U8].WithCapacity(16)
+		bytes.AppendU32Be(out, v)
+		let tail = BtBaseTail()
+		var i: I64 = 0
+		for i < 12 {
+			out.Push(tail[i])
+			i += 1
+		}
+		BleUuid{ bytes16: out }
+	}
+
+	/// Constructs a `BleUuid` from 16 raw big-endian bytes.
+	pub fun FromBytesBe(raw: Slice[U8]) -> BleUuid ! BleError {
+		if raw.Len() != 16 {
+			return .Err(BleError.New(.InvalidUuid, "128-bit BLE UUID requires exactly 16 bytes"))
+		}
+		let out = List[U8].WithCapacity(16)
+		bytes.AppendSlice(out, raw)
+		.Ok(BleUuid{ bytes16: out })
+	}
+
+	/// Constructs a `BleUuid` from 16 raw little-endian bytes (wire AD order).
+	pub fun FromBytesLe(raw: Slice[U8]) -> BleUuid ! BleError {
+		if raw.Len() != 16 {
+			return .Err(BleError.New(.InvalidUuid, "128-bit BLE UUID requires exactly 16 bytes"))
+		}
+		let out = List[U8].WithCapacity(16)
+		var i: I64 = 15
+		for i >= 0 {
+			out.Push(raw[i])
+			i -= 1
+		}
+		.Ok(BleUuid{ bytes16: out })
+	}
+
+	/// Returns the 16-byte little-endian wire encoding.
+	pub fun ToBytesLe(self) -> List[U8] {
+		let out = List[U8].WithCapacity(16)
+		var i: I64 = 15
+		for i >= 0 {
+			out.Push(self.bytes16[i])
+			i -= 1
+		}
+		out
+	}
+
+	/// Returns `.Some(u16)` when this UUID is a canonical 16-bit Bluetooth Base UUID.
+	pub fun AsU16(self) -> ?U16 {
+		if self.bytes16.Len() != 16 {
+			return .None
+		}
+		if self.bytes16[0] != 0u8 || self.bytes16[1] != 0u8 {
+			return .None
+		}
+		let tail = BtBaseTail()
+		var i: I64 = 0
+		for i < 12 {
+			if self.bytes16[4 + i] != tail[i] {
+				return .None
+			}
+			i += 1
+		}
+		.Some(((self.bytes16[2] as U16) << 8u16) | (self.bytes16[3] as U16))
+	}
+
+	/// Returns the compact uppercase hex string for 16-bit UUIDs (`"180D"`) or hyphenated 128-bit UUID.
+	pub fun ToShortString(self) -> String {
+		match self.AsU16() {
+			.Some(v) => {
+				let b = List[U8].WithCapacity(2)
+				bytes.AppendU16Be(b, v)
+				bytes.HexEncodeUpper(b)
+			}
+			.None => self.ToString()
+		}
+	}
+
+	/// Parses a 4-hex-digit (16-bit), 8-hex-digit (32-bit), or 36-char canonical 128-bit UUID string.
+	pub fun Parse(s: String) -> BleUuid ! BleError {
+		let clean = List[U8].WithCapacity(32)
+		var i: I64 = 0
+		for i < s.Len() {
+			let ch = s.ByteAt(i)
+			if ch != '-' as U8 {
+				clean.Push(ch)
+			}
+			i += 1
+		}
+		let hexStr = bytes.ToStringBytes(clean)
+		let decoded = match bytes.HexDecode(hexStr) {
+			.Ok(d) => d
+			.Err(_) => return .Err(BleError.New(.InvalidUuid, "invalid hex in BLE UUID: " + s))
+		}
+		if decoded.Len() == 2 {
+			let v = ((decoded[0] as U16) << 8u16) | (decoded[1] as U16)
+			return .Ok(BleUuid.FromU16(v))
+		}
+		if decoded.Len() == 4 {
+			let v = ((decoded[0] as U32) << 24u32) | ((decoded[1] as U32) << 16u32) |
+				((decoded[2] as U32) << 8u32) | (decoded[3] as U32)
+			return .Ok(BleUuid.FromU32(v))
+		}
+		if decoded.Len() == 16 {
+			return .Ok(BleUuid{ bytes16: decoded })
+		}
+		.Err(BleError.New(.InvalidUuid, "BLE UUID must be 16, 32, or 128 bits: " + s))
+	}
+}
+
+def BleUuid: Eq, ToString {
+	pub fun Eq(self, other: BleUuid) -> Bool {
+		bytes.EqualBytes(self.bytes16, other.bytes16)
+	}
+
+	pub fun ToString(self) -> String {
+		if self.bytes16.Len() != 16 {
+			return bytes.HexEncodeUpper(self.bytes16)
+		}
+		let s = bytes.HexEncodeUpper(self.bytes16)
+		s.Slice(0, 8) + "-" + s.Slice(8, 12) + "-" + s.Slice(12, 16) + "-" + s.Slice(16, 20) + "-" + s.Slice(20, 32)
+	}
+}
