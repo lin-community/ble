@@ -1,4 +1,4 @@
-//! Dynamic native BLE shim loader (`dynload 0.1.5`) for CoreBluetooth / BlueZ / WinRT bridges.
+//! Dynamic native BLE shim loader (`dynload`) for CoreBluetooth / BlueZ / WinRT bridges.
 //!
 //! All FFI calls pass scalars and pointers only (never passing structs by value).
 
@@ -29,7 +29,9 @@ pub struct BleShimVtable {
 fun ResolveBleShim(handle: dynload.DynHandle, path: String) -> BleShimVtable ! dynload.DynError {
 	let sAbi = try dynload.Sym(handle, "lin_ble_abi_version")
 	let abiFn = sAbi.AsFunc[() -> U32]()
-	if unsafe { abiFn.Call() } != BLE_ABI_VERSION {
+	// SAFETY: abiFn was resolved from the loaded BLE shim library with matching C ABI () -> uint32_t.
+	let abiVer = unsafe { abiFn.Call() }
+	if abiVer != BLE_ABI_VERSION {
 		return .Err(dynload.DynError.New(.SymbolNotFound, "unexpected BLE shim ABI version"))
 	}
 	let sScanStart = try dynload.Sym(handle, "lin_ble_scan_start")
@@ -194,6 +196,7 @@ def NativeBleAdapter: BleAdapter {
 	pub fun StartScan(var self, filter: ScanFilter) -> Unit ! BleError {
 		self.filter = filter
 		let fnStart = self.vt.scanStart
+		// SAFETY: fnStart was resolved and ABI-checked from the loaded BLE shim; passes only a scalar I32.
 		let rc = unsafe { fnStart.Call(filter.minRssi) }
 		if rc != 0 {
 			return .Err(BleError.New(.IoError, "lin_ble_scan_start failed: " + rc.ToString()))
@@ -203,6 +206,7 @@ def NativeBleAdapter: BleAdapter {
 
 	pub fun StopScan(var self) -> Unit ! BleError {
 		let fnStop = self.vt.scanStop
+		// SAFETY: fnStop was resolved and ABI-checked from the loaded BLE shim with () -> I32 signature.
 		let rc = unsafe { fnStop.Call() }
 		if rc != 0 {
 			return .Err(BleError.New(.IoError, "lin_ble_scan_stop failed: " + rc.ToString()))
@@ -221,6 +225,7 @@ def NativeBleAdapter: BleAdapter {
 			var advLen: I32 = 0
 			var rc: I32 = 0
 			fixed (addrBuf, advBuf) {
+				// SAFETY: addrBuf/advBuf are pinned by fixed with exact capacities passed; out-parameter stack locals remain live for this synchronous FFI call.
 				rc = unsafe {
 					fnPoll.Call(
 						addrBuf.AsPtr(),
@@ -239,6 +244,9 @@ def NativeBleAdapter: BleAdapter {
 			if rc != 0 {
 				return .Err(BleError.New(.IoError, "lin_ble_scan_poll failed: " + rc.ToString()))
 			}
+			if addrLen < 0 || addrLen as I64 > addrBuf.Len() || advLen < 0 || advLen as I64 > advBuf.Len() {
+				return .Err(BleError.New(.InvalidPacket, "lin_ble_scan_poll returned out-of-bounds length"))
+			}
 			let addr = SliceToString(addrBuf, addrLen as I64)
 			let adv = try ParseAdvPacket(advBuf.AsSlice()[0..advLen as I64])
 			let sr = ScanResult{ address: addr; rssi: rssi; adv: adv }
@@ -254,6 +262,7 @@ def NativeBleAdapter: BleAdapter {
 		let fnConn = self.vt.connect
 		var rc: I32 = 0
 		fixed (ab) {
+			// SAFETY: ab is pinned by fixed for the duration of this synchronous FFI call with its exact byte length.
 			rc = unsafe { fnConn.Call(ab.AsPtr(), ab.Len() as I32) }
 		}
 		if rc != 0 {
@@ -267,6 +276,7 @@ def NativeBleAdapter: BleAdapter {
 		let fnDisc = self.vt.disconnect
 		var rc: I32 = 0
 		fixed (ab) {
+			// SAFETY: ab is pinned by fixed for the duration of this synchronous FFI call with its exact byte length.
 			rc = unsafe { fnDisc.Call(ab.AsPtr(), ab.Len() as I32) }
 		}
 		if rc != 0 {
@@ -278,6 +288,7 @@ def NativeBleAdapter: BleAdapter {
 	pub fun ConnectionStateOf(self, address: String) -> ConnectionState {
 		_ = address
 		let fnState = self.vt.connState
+		// SAFETY: fnState was resolved and ABI-checked from the loaded BLE shim with () -> I32 signature.
 		let code = unsafe { fnState.Call() }
 		match code {
 			1 => .Connecting
@@ -293,6 +304,7 @@ def NativeBleAdapter: BleAdapter {
 		_ = address
 		var mtu: I32 = 0
 		let fnMtu = self.vt.negotiateMtu
+		// SAFETY: mtu stack local remains live and exclusively referenced for the duration of this synchronous FFI call.
 		let rc = unsafe { fnMtu.Call(ClampAttMtu(desiredMtu), &mtu) }
 		if rc != 0 {
 			return .Err(BleError.New(.IoError, "lin_ble_negotiate_mtu failed: " + rc.ToString()))
@@ -307,10 +319,14 @@ def NativeBleAdapter: BleAdapter {
 		let fnDisc = self.vt.discoverServices
 		var rc: I32 = 0
 		fixed (buf) {
+			// SAFETY: buf is pinned by fixed with exact capacity passed and outLen stack local remains live for this synchronous FFI call.
 			rc = unsafe { fnDisc.Call(buf.AsPtr(), buf.Len() as I32, &outLen) }
 		}
 		if rc != 0 {
 			return .Err(BleError.New(.IoError, "lin_ble_discover_services failed: " + rc.ToString()))
+		}
+		if outLen < 0 || outLen as I64 > buf.Len() {
+			return .Err(BleError.New(.InvalidPacket, "lin_ble_discover_services returned out-of-bounds length"))
 		}
 		let spec = SliceToString(buf, outLen as I64)
 		ParseDiscoverySpec(spec)
@@ -324,12 +340,16 @@ def NativeBleAdapter: BleAdapter {
 		let fnRead = self.vt.readChar
 		var rc: I32 = 0
 		fixed (ub, buf) {
+			// SAFETY: ub and buf are pinned by fixed with exact lengths passed and outLen stack local remains live for this synchronous FFI call.
 			rc = unsafe {
 				fnRead.Call(ub.AsPtr(), ub.Len() as I32, buf.AsPtr(), buf.Len() as I32, &outLen)
 			}
 		}
 		if rc != 0 {
 			return .Err(BleError.New(.IoError, "lin_ble_read_char failed: " + rc.ToString()))
+		}
+		if outLen < 0 || outLen as I64 > buf.Len() {
+			return .Err(BleError.New(.InvalidPacket, "lin_ble_read_char returned out-of-bounds length"))
 		}
 		let out = List[U8].WithCapacity(outLen as I64)
 		var i: I64 = 0
@@ -358,6 +378,7 @@ def NativeBleAdapter: BleAdapter {
 		let fnWrite = self.vt.writeChar
 		var rc: I32 = 0
 		fixed (ub, db) {
+			// SAFETY: ub and db are pinned by fixed with exact lengths passed for this synchronous FFI call.
 			rc = unsafe {
 				fnWrite.Call(ub.AsPtr(), ub.Len() as I32, db.AsPtr(), db.Len() as I32, withResp)
 			}
@@ -375,6 +396,7 @@ def NativeBleAdapter: BleAdapter {
 		let fnNotify = self.vt.setNotify
 		var rc: I32 = 0
 		fixed (ub) {
+			// SAFETY: ub is pinned by fixed with its exact byte length for this synchronous FFI call.
 			rc = unsafe { fnNotify.Call(ub.AsPtr(), ub.Len() as I32, flag) }
 		}
 		if rc != 0 {
@@ -393,6 +415,7 @@ def NativeBleAdapter: BleAdapter {
 			var dlen: I32 = 0
 			var rc: I32 = 0
 			fixed (ub, db) {
+				// SAFETY: ub and db are pinned by fixed with exact capacities passed; ulen/dlen stack locals remain live for this synchronous FFI call.
 				rc = unsafe {
 					fnPoll.Call(ub.AsPtr(), ub.Len() as I32, &ulen, db.AsPtr(), db.Len() as I32, &dlen)
 				}
@@ -402,6 +425,9 @@ def NativeBleAdapter: BleAdapter {
 			}
 			if rc != 0 {
 				return .Err(BleError.New(.IoError, "lin_ble_poll_notify failed: " + rc.ToString()))
+			}
+			if ulen < 0 || ulen as I64 > ub.Len() || dlen < 0 || dlen as I64 > db.Len() {
+				return .Err(BleError.New(.InvalidPacket, "lin_ble_poll_notify returned out-of-bounds length"))
 			}
 			let uStr = SliceToString(ub, ulen as I64)
 			let uuid = try BleUuid.Parse(uStr)

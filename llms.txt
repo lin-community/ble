@@ -1,0 +1,117 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `ble`
+Dependency-inversion `BleAdapter` trait and deterministic `MockBleAdapter`.
+- `pub trait BleAdapter { fun StartScan(var self, filter: ScanFilter) -> Result[Unit,BleError] fun StopScan(var self) -> Result[Unit,BleError] fun PollScanResults(var self) -> Result[List[ScanResult],BleError] fun Connect(var self, address: String) -> Result[Unit,BleError] fun Disconnect(var self, address: String) -> Result[Unit,BleError] fun ConnectionStateOf(self, address: String) -> ConnectionState fun NegotiateMtu(var self, address: String, desiredMtu: I32) -> Result[I32,BleError] fun DiscoverServices(var self, address: String) -> Result[List[BleService],BleError] fun ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> Result[List[U8],BleError] fun WriteCharacteristic(var self, address: String, charUuid: BleUuid, data: Slice[U8], kind: WriteKind) -> Result[Unit,BleError] fun SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Result[Unit,BleError] fun PollNotifications(var self) -> Result[List[BleNotification],BleError] }` — Cross-OS BLE central & GATT adapter abstraction.
+- `pub struct MockBleAdapter { /* private fields */ }` — In-memory BLE central/peripheral simulator for deterministic CI & protocol testing.
+- `pub fun MockBleAdapter.New() -> MockBleAdapter`
+- `pub fun MockBleAdapter.AddPeripheral(var self, res: ScanResult)`
+- `pub fun MockBleAdapter.AddService(var self, svc: BleService)`
+- `pub fun MockBleAdapter.SeedCharacteristic(var self, uuid: BleUuid, initialValue: List[U8])`
+- `pub fun MockBleAdapter.ActiveMtu(self) -> I32`
+- `pub fun MockBleAdapter.StartScan(var self, filter: ScanFilter) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.StopScan(var self) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.PollScanResults(var self) -> Result[List[ScanResult],BleError]`
+- `pub fun MockBleAdapter.Connect(var self, address: String) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.Disconnect(var self, address: String) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.ConnectionStateOf(self, address: String) -> ConnectionState`
+- `pub fun MockBleAdapter.NegotiateMtu(var self, address: String, desiredMtu: I32) -> Result[I32,BleError]`
+- `pub fun MockBleAdapter.DiscoverServices(var self, address: String) -> Result[List[BleService],BleError]`
+- `pub fun MockBleAdapter.ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> Result[List[U8],BleError]`
+- `pub fun MockBleAdapter.WriteCharacteristic(var self, address: String, charUuid: BleUuid, data: Slice[U8], kind: WriteKind) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Result[Unit,BleError]`
+- `pub fun MockBleAdapter.PollNotifications(var self) -> Result[List[BleNotification],BleError]`
+- `pub const AD_TYPE_FLAGS: U8` — Common GAP AD structure type codes.
+- `pub const AD_TYPE_INCOMPLETE_UUID16: U8` — Common GAP AD structure type codes.
+- `pub const AD_TYPE_COMPLETE_UUID16: U8` — Common GAP AD structure type codes.
+- `pub const AD_TYPE_INCOMPLETE_UUID128: U8` — Common GAP AD structure type codes.
+- `pub const AD_TYPE_COMPLETE_UUID128: U8`
+- `pub const AD_TYPE_SHORT_LOCAL_NAME: U8`
+- `pub const AD_TYPE_COMPLETE_LOCAL_NAME: U8`
+- `pub const AD_TYPE_TX_POWER_LEVEL: U8`
+- `pub const AD_TYPE_SERVICE_DATA16: U8`
+- `pub const AD_TYPE_MANUFACTURER_DATA: U8`
+- `pub struct AdStructure { pub adType: U8 pub data: List[U8] }` — A single raw AD structure `(length, type, data)` inside a BLE advertisement payload.
+- `pub struct AdvPacket { pub flags: Option[U8] pub localName: String pub txPowerDbm: Option[I32] pub serviceUuids: List[BleUuid] pub manufacturerId: Option[U16] pub manufacturerData: List[U8] pub structures: List[AdStructure] }` — Parsed fields extracted from a BLE advertisement / scan response packet.
+- `pub fun ParseAdvPacket(raw: Slice[U8]) -> Result[AdvPacket,BleError]` — Parses a BLE advertisement payload of AD structures with strict bounds checks.
+- `pub struct ScanFilter { pub minRssi: I32 pub serviceUuid: Option[BleUuid] pub namePrefix: String }` — Filter criteria for BLE central scanning.
+- `pub fun ScanFilter.Any() -> ScanFilter`
+- `pub struct ScanResult { pub address: String pub rssi: I32 pub adv: AdvPacket }` — A discovered BLE peripheral advertisement result.
+- `pub fun MatchesFilter(result: ScanResult, filter: ScanFilter) -> Bool` — Returns `true` when `result` satisfies all criteria in `filter`.
+- `pub enum BleErrorKind { InvalidUuid InvalidPacket InvalidState NotFound InvalidArgument BufferTooSmall IoError LibraryError Unsupported }`
+- `pub fun BleErrorKind.Eq(self, other: BleErrorKind) -> Bool`
+- `pub fun BleErrorKind.ToString(self) -> String`
+- `pub struct BleError { pub kind: BleErrorKind pub message: String }`
+- `pub fun BleError.New(kind: BleErrorKind, message: String) -> BleError`
+- `pub fun BleError.ToString(self) -> String`
+- `pub const DEFAULT_ATT_MTU: I32`
+- `pub const MAX_ATT_MTU: I32`
+- `pub fun ClampAttMtu(requested: I32) -> I32` — Clamps a requested ATT MTU to the Bluetooth Core Spec valid range (`23..=517`).
+- `pub const CHAR_PROP_BROADCAST: U8` — Characteristic property bitflags (Core Spec Vol 3 Part G §3.3.1.1).
+- `pub const CHAR_PROP_READ: U8` — Characteristic property bitflags (Core Spec Vol 3 Part G §3.3.1.1).
+- `pub const CHAR_PROP_WRITE_WITHOUT_RESPONSE: U8` — Characteristic property bitflags (Core Spec Vol 3 Part G §3.3.1.1).
+- `pub const CHAR_PROP_WRITE: U8` — Characteristic property bitflags (Core Spec Vol 3 Part G §3.3.1.1).
+- `pub const CHAR_PROP_NOTIFY: U8`
+- `pub const CHAR_PROP_INDICATE: U8`
+- `pub enum WriteKind { WithResponse WithoutResponse }` — Write semantics for GATT characteristic writes.
+- `pub enum ConnectionState { Disconnected Connecting Connected Discovering Ready Disconnecting }` — BLE peripheral connection lifecycle states.
+- `pub fun ConnectionState.Eq(self, other: ConnectionState) -> Bool`
+- `pub fun ConnectionState.ToString(self) -> String`
+- `pub fun CanTransitionState(from: ConnectionState, to: ConnectionState) -> Bool` — Validates legal BLE connection state transitions.
+- `pub struct BleDescriptor { pub uuid: BleUuid }` — GATT characteristic descriptor (e.g., CCCD `0x2902`).
+- `pub struct BleCharacteristic { pub uuid: BleUuid pub properties: U8 pub descriptors: List[BleDescriptor] }` — GATT characteristic metadata.
+- `pub struct BleService { pub uuid: BleUuid pub characteristics: List[BleCharacteristic] }` — GATT primary service containing characteristics.
+- `pub struct BleNotification { pub charUuid: BleUuid pub data: List[U8] pub isIndication: Bool }` — Incoming GATT notification or indication payload.
+- `pub const ENV_BLE_SHIM_LIB: String`
+- `pub const BLE_ABI_VERSION: U32`
+- `pub struct BleShimVtable { pub path: String pub scanStart: ffi.CFunc[Func(I32)->I32] pub scanStop: ffi.CFunc[Func()->I32] pub scanPoll: ffi.CFunc[Func(*U8,I32,*I32,*I32,*U8,I32,*I32)->I32] pub connect: ffi.CFunc[Func(*U8,I32)->I32] pub disconnect: ffi.CFunc[Func(*U8,I32)->I32] pub connState: ffi.CFunc[Func()->I32] pub negotiateMtu: ffi.CFunc[Func(I32,*I32)->I32] pub discoverServices: ffi.CFunc[Func(*U8,I32,*I32)->I32] pub readChar: ffi.CFunc[Func(*U8,I32,*U8,I32,*I32)->I32] pub writeChar: ffi.CFunc[Func(*U8,I32,*U8,I32,I32)->I32] pub setNotify: ffi.CFunc[Func(*U8,I32,I32)->I32] pub pollNotify: ffi.CFunc[Func(*U8,I32,*I32,*U8,I32,*I32)->I32] }` — Resolved flat C ABI BLE shim function table.
+- `pub struct BleShimLib { /* private fields */ }` — Safe dynamic loader for the platform BLE bridge shim.
+- `pub fun BleShimLib.Load(path: String) -> Result[BleShimLib,BleError]`
+- `pub fun BleShimLib.LoadFromEnv() -> Result[BleShimLib,BleError]`
+- `pub fun BleShimLib.Table(self) -> Result[BleShimVtable,BleError]`
+- `pub struct NativeBleAdapter { /* private fields */ }` — Native BLE adapter implementing `BleAdapter` over a dynamically loaded C ABI shim.
+- `pub fun NativeBleAdapter.New(lib: BleShimLib) -> Result[NativeBleAdapter,BleError]`
+- `pub fun NativeBleAdapter.StartScan(var self, filter: ScanFilter) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.StopScan(var self) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.PollScanResults(var self) -> Result[List[ScanResult],BleError]`
+- `pub fun NativeBleAdapter.Connect(var self, address: String) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.Disconnect(var self, address: String) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.ConnectionStateOf(self, address: String) -> ConnectionState`
+- `pub fun NativeBleAdapter.NegotiateMtu(var self, address: String, desiredMtu: I32) -> Result[I32,BleError]`
+- `pub fun NativeBleAdapter.DiscoverServices(var self, address: String) -> Result[List[BleService],BleError]`
+- `pub fun NativeBleAdapter.ReadCharacteristic(var self, address: String, charUuid: BleUuid) -> Result[List[U8],BleError]`
+- `pub fun NativeBleAdapter.WriteCharacteristic(var self, address: String, charUuid: BleUuid, data: Slice[U8], kind: WriteKind) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.SetNotify(var self, address: String, charUuid: BleUuid, enabled: Bool) -> Result[Unit,BleError]`
+- `pub fun NativeBleAdapter.PollNotifications(var self) -> Result[List[BleNotification],BleError]`
+- `pub const UUID_GENERIC_ACCESS: U16` — Standard GATT service/characteristic UUID constants.
+- `pub const UUID_GENERIC_ATTRIBUTE: U16` — Standard GATT service/characteristic UUID constants.
+- `pub const UUID_HEART_RATE_SERVICE: U16` — Standard GATT service/characteristic UUID constants.
+- `pub const UUID_BATTERY_SERVICE: U16` — Standard GATT service/characteristic UUID constants.
+- `pub const UUID_HEART_RATE_MEASUREMENT: U16`
+- `pub const UUID_BATTERY_LEVEL: U16`
+- `pub const UUID_CCCD: U16`
+- `pub struct BleUuid { pub bytes16: List[U8] }` — Canonical 128-bit Bluetooth UUID stored in network (big-endian) byte order.
+- `pub fun BleUuid.FromU16(v: U16) -> BleUuid` — Constructs a `BleUuid` from a 16-bit assigned number expanded via the Bluetooth Base UUID.
+- `pub fun BleUuid.FromU32(v: U32) -> BleUuid` — Constructs a `BleUuid` from a 32-bit assigned number expanded via the Bluetooth Base UUID.
+- `pub fun BleUuid.FromBytesBe(raw: Slice[U8]) -> Result[BleUuid,BleError]` — Constructs a `BleUuid` from 16 raw big-endian bytes.
+- `pub fun BleUuid.FromBytesLe(raw: Slice[U8]) -> Result[BleUuid,BleError]` — Constructs a `BleUuid` from 16 raw little-endian bytes (wire AD order).
+- `pub fun BleUuid.ToBytesLe(self) -> List[U8]` — Returns the 16-byte little-endian wire encoding.
+- `pub fun BleUuid.AsU16(self) -> Option[U16]` — Returns `.Some(u16)` when this UUID is a canonical 16-bit Bluetooth Base UUID.
+- `pub fun BleUuid.ToShortString(self) -> String` — Returns the compact uppercase hex string for 16-bit UUIDs (`"180D"`) or hyphenated 128-bit UUID.
+- `pub fun BleUuid.Parse(s: String) -> Result[BleUuid,BleError]` — Parses a 4-hex-digit (16-bit), 8-hex-digit (32-bit), or 36-char canonical 128-bit UUID string.
+- `pub fun BleUuid.Eq(self, other: BleUuid) -> Bool`
+- `pub fun BleUuid.ToString(self) -> String`
+
