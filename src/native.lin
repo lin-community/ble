@@ -111,13 +111,13 @@ fun ZeroBytes(n: I64) -> List[U8] {
 }
 
 fun SliceToString(buf: List[U8], len: I64) -> String {
-	let out = List[U8].WithCapacity(len)
-	var i: I64 = 0
-	for i < len && i < buf.Len() {
-		out.Push(buf[i])
-		i += 1
+	let n = if len < buf.Len() { len } else { buf.Len() }
+	if n <= 0 {
+		return ""
 	}
-	bytes.ToStringBytes(out)
+	let sb = StringBuilder.WithCapacity(n)
+	sb.AppendSlice(buf.AsSlice()[0..n])
+	sb.Build()
 }
 
 fun ParseDiscoverySpec(spec: String) -> List[BleService] ! BleError {
@@ -352,10 +352,8 @@ def NativeBleAdapter: BleAdapter {
 			return .Err(BleError.New(.InvalidPacket, "lin_ble_read_char returned out-of-bounds length"))
 		}
 		let out = List[U8].WithCapacity(outLen as I64)
-		var i: I64 = 0
-		for i < outLen as I64 {
-			out.Push(buf[i])
-			i += 1
+		if outLen > 0 {
+			out.AppendSlice(buf.AsSlice()[0..outLen as I64])
 		}
 		.Ok(out)
 	}
@@ -432,10 +430,8 @@ def NativeBleAdapter: BleAdapter {
 			let uStr = SliceToString(ub, ulen as I64)
 			let uuid = try BleUuid.Parse(uStr)
 			let payload = List[U8].WithCapacity(dlen as I64)
-			var i: I64 = 0
-			for i < dlen as I64 {
-				payload.Push(db[i])
-				i += 1
+			if dlen > 0 {
+				payload.AppendSlice(db.AsSlice()[0..dlen as I64])
 			}
 			out.Push(BleNotification{ charUuid: uuid; data: payload; isIndication: false })
 		}

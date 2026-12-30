@@ -1,6 +1,6 @@
 [package]
 name = "ble"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Cross-OS BLE GATT central and scanner adapter with 16/32/128-bit UUIDs, AD-structure parser, ScanFilter, connection state machine, BleAdapter DIP trait, MockBleAdapter, and dynload native shim bridge."
@@ -8,5 +8,5 @@ description_zh = "跨平台 BLE GATT 中心设备与扫描适配器：支持 16/
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/bytes" = "^0.3.6"
+"lin-community/bytes" = "^0.3.8"
 "lin-community/dynload" = ">=0.1.7"

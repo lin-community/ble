@@ -1,7 +1,5 @@
 //! Bluetooth Core Spec Supplement (CSS) Advertisement AD-structure parser and `ScanFilter`.
 
-import bytes
-
 /// Common GAP AD structure type codes.
 pub const AD_TYPE_FLAGS: U8 = 0x01u8
 pub const AD_TYPE_INCOMPLETE_UUID16: U8 = 0x02u8
@@ -36,68 +34,69 @@ pub fun ParseAdvPacket(raw: Slice[U8]) -> AdvPacket ! BleError {
 	var flags: ?U8 = .None
 	var localName = ""
 	var txPower: ?I32 = .None
-	let uuids: List[BleUuid] = []
+	let uuids = List[BleUuid].WithCapacity(2)
 	var mfgId: ?U16 = .None
 	let mfgData: List[U8] = []
-	let structs: List[AdStructure] = []
+	let structs = List[AdStructure].WithCapacity(4)
 
+	let rawLen = raw.Len()
 	var pos: I64 = 0
-	for pos < raw.Len() {
+	for pos < rawLen {
 		let fieldLen = raw[pos] as I64
 		if fieldLen == 0 {
 			// Zero length terminates significant part of legacy 31-byte AD payload.
 			break
 		}
-		if pos + 1 + fieldLen > raw.Len() {
+		let nextPos = pos + 1 + fieldLen
+		if nextPos > rawLen {
 			return .Err(BleError.New(.InvalidPacket, "truncated BLE AD structure"))
 		}
 		let adType = raw[pos + 1]
 		let dataLen = fieldLen - 1
 		let dataStart = pos + 2
+		let dataSlice = raw[dataStart..nextPos]
 		let data = List[U8].WithCapacity(dataLen)
-		var i: I64 = 0
-		for i < dataLen {
-			data.Push(raw[dataStart + i])
-			i += 1
+		if dataLen > 0 {
+			data.AppendSlice(dataSlice)
 		}
-		if adType == AD_TYPE_FLAGS && data.Len() >= 1 {
-			flags = .Some(data[0])
+		if adType == AD_TYPE_FLAGS && dataLen >= 1 {
+			flags = .Some(raw[dataStart])
 		} else if adType == AD_TYPE_COMPLETE_LOCAL_NAME || (adType == AD_TYPE_SHORT_LOCAL_NAME && localName.Len() == 0) {
-			localName = bytes.ToStringBytes(data)
-		} else if adType == AD_TYPE_TX_POWER_LEVEL && data.Len() == 1 {
-			let b = data[0] as I32
+			let sb = StringBuilder.WithCapacity(dataLen)
+			sb.AppendSlice(dataSlice)
+			localName = sb.Build()
+		} else if adType == AD_TYPE_TX_POWER_LEVEL && dataLen == 1 {
+			let b = raw[dataStart] as I32
 			txPower = .Some(if b >= 128 { b - 256 } else { b })
 		} else if adType == AD_TYPE_INCOMPLETE_UUID16 || adType == AD_TYPE_COMPLETE_UUID16 {
-			if data.Len() % 2 != 0 {
+			if (dataLen & 1) != 0 {
 				return .Err(BleError.New(.InvalidPacket, "16-bit service UUID AD field not multiple of 2"))
 			}
 			var k: I64 = 0
-			for k < data.Len() {
-				let u16 = (data[k] as U16) | ((data[k + 1] as U16) << 8u16)
+			for k < dataLen {
+				let u16 = (raw[dataStart + k] as U16) | ((raw[dataStart + k + 1] as U16) << 8u16)
 				uuids.Push(BleUuid.FromU16(u16))
 				k += 2
 			}
 		} else if adType == AD_TYPE_INCOMPLETE_UUID128 || adType == AD_TYPE_COMPLETE_UUID128 {
-			if data.Len() % 16 != 0 {
+			if (dataLen & 15) != 0 {
 				return .Err(BleError.New(.InvalidPacket, "128-bit service UUID AD field not multiple of 16"))
 			}
 			var k: I64 = 0
-			for k < data.Len() {
-				let u = try BleUuid.FromBytesLe(data.AsSlice()[k..k + 16])
+			for k < dataLen {
+				let u = try BleUuid.FromBytesLe(raw[dataStart + k..dataStart + k + 16])
 				uuids.Push(u)
 				k += 16
 			}
-		} else if adType == AD_TYPE_MANUFACTURER_DATA && data.Len() >= 2 {
-			mfgId = .Some((data[0] as U16) | ((data[1] as U16) << 8u16))
+		} else if adType == AD_TYPE_MANUFACTURER_DATA && dataLen >= 2 {
+			mfgId = .Some((raw[dataStart] as U16) | ((raw[dataStart + 1] as U16) << 8u16))
 			mfgData.Clear()
-			var k: I64 = 2
-			for k < data.Len() {
-				mfgData.Push(data[k])
-				k += 1
+			if dataLen > 2 {
+				mfgData.AppendSlice(raw[dataStart + 2..nextPos])
 			}
 		}
 		structs.Push(AdStructure{ adType: adType; data: data })
-		pos += 1 + fieldLen
+		pos = nextPos
 	}
 
 	.Ok(AdvPacket{
