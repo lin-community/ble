@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Cross-platform BLE GATT central and scanner adapter for Lin (`>=0.22.0-rc.1`) providing 16/32/128-bit UUIDs, a Bluetooth Core Spec AD-structure parser, `ScanFilter`, a validated connection state machine, **`BleAdapter`** DIP trait, **`MockBleAdapter`**, and a **`dynload`** dynamic native shim bridge (`CoreBluetooth` / `BlueZ` / `WinRT`).
+Cross-platform BLE GATT central and scanner adapter for Lin (`>=0.22.0`) providing 16/32/128-bit UUIDs, a Bluetooth Core Spec AD-structure parser, `ScanFilter`, a validated connection state machine, **`BleAdapter`** DIP trait, **`MockBleAdapter`**, and a **`dynload`** dynamic native shim bridge (`CoreBluetooth` / `BlueZ` / `WinRT`).
 
 ## Features
 
@@ -15,7 +15,7 @@ Cross-platform BLE GATT central and scanner adapter for Lin (`>=0.22.0-rc.1`) pr
 
 ```toml
 [dependencies]
-"lin-community/ble" = "^0.1.2"
+"lin-community/ble" = "^0.1.4"
 ```
 
 ## Benchmarks

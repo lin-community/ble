@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-面向 Lin（`>=0.22.0-rc.1`）的跨平台 BLE GATT 中心设备与扫描适配器，提供 16/32/128 位 UUID、蓝牙 Core Spec AD 结构解析器、`ScanFilter`、连接状态机、**`BleAdapter`** 依赖倒置抽象、**`MockBleAdapter`**，以及基于 **`dynload`** 的 `CoreBluetooth` / `BlueZ` / `WinRT` 动态原生桥。
+面向 Lin（`>=0.22.0`）的跨平台 BLE GATT 中心设备与扫描适配器，提供 16/32/128 位 UUID、蓝牙 Core Spec AD 结构解析器、`ScanFilter`、连接状态机、**`BleAdapter`** 依赖倒置抽象、**`MockBleAdapter`**，以及基于 **`dynload`** 的 `CoreBluetooth` / `BlueZ` / `WinRT` 动态原生桥。
 
 ## 特性
 
@@ -15,7 +15,7 @@
 
 ```toml
 [dependencies]
-"lin-community/ble" = "^0.1.2"
+"lin-community/ble" = "^0.1.4"
 ```
 
 ## 性能基准
